@@ -38,7 +38,10 @@ hz = s.perde_olc(x[24000:], 48000)
 print('sanal mikrofonda perde:', hz, 'beklenen', $1)
 sys.exit(hz is None or abs(hz / $1 - 1) > 0.04)"; }
 olc 130 || {
-  cat /tmp/uygulama.log; pactl info | grep Default; pactl list short sources; pactl list short sink-inputs; pactl list short source-outputs
+  cat /tmp/uygulama.log; pactl --version; which -a parec pacat; ps aux | grep -E "p[a]rec|p[a]cat"
+  timeout 2 parec --raw --format=float32le --rate=48000 --channels=1 --latency-msec=10 --client-name=x --device=test_mik | wc -c || true
+  head -c 200000 /dev/zero | timeout 3 pacat --raw --format=float32le --rate=48000 --channels=1 --latency-msec=30 --client-name=x --device=ses_degistirici_cikis --playback && echo pacat tamam || echo "pacat $?"
+  pactl info | grep Default; pactl list short sources; pactl list short sink-inputs; pactl list short source-outputs
   pactl list sinks | grep -E "Name|Mute|Volume"; pactl list sources | grep -E "Name|Mute|Volume"
   for k in kaynak.monitor test_mik ses_degistirici_cikis.monitor; do
     timeout 2 parec -d $k --format=float32le --rate=48000 --channels=1 >/tmp/d.raw || true

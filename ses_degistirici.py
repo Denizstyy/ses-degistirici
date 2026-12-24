@@ -679,6 +679,8 @@ class Motor:
         except Exception as e:                      # ses iş parçacığı sessizce ölmesin
             self.hata = f"Beklenmeyen hata: {e!r}"
         finally:
+            if self.hata:
+                print("Ses hatası:", self.hata, file=sys.stderr, flush=True)
             for p in (kayit, cikis, kulak):
                 self._bitir(p)
             self.seviye = (0.0, 0.0)
@@ -1044,7 +1046,8 @@ def main():
 
     for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(s, lambda *_: kapat.set())
-    signal.signal(signal.SIGUSR1, lambda *_: one_getir.set())
+    # SIGUSR1 kullanılmaz: WebKit onu kendi çöp toplayıcısı için alır
+    signal.signal(signal.SIGUSR2, lambda *_: one_getir.set())
     # Aynı anda tek kopya: ikincisi, çalışanın penceresini öne getirir
     kilit = open(os.path.join(os.environ.get("XDG_RUNTIME_DIR") or os.path.expanduser("~"),
                               ".ses_degistirici.lock"), "a+")
@@ -1054,7 +1057,7 @@ def main():
         kilit.seek(0)
         no = kilit.read().strip()
         if no.isdigit():
-            os.kill(int(no), signal.SIGUSR1)
+            os.kill(int(no), signal.SIGUSR2)
         print("Ses Değiştirici zaten çalışıyor.", file=sys.stderr)
         return 0 if pencereli else 1
     kilit.truncate(0)
