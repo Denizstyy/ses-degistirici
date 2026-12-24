@@ -1,0 +1,43 @@
+name: Test ve APK
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write # v* etiketlerinde dosyaları Release'e eklemek için
+
+jobs:
+  derle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Ses işleme testleri
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq python3-numpy
+          /usr/bin/python3 testler/test.py
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - name: APK derle
+        run: |
+          gradle -p android --no-daemon assembleDebug
+          cp android/app/build/outputs/apk/debug/app-debug.apk SesDegistirici.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SesDegistirici-apk
+          path: SesDegistirici.apk
+      - name: Sürüme ekle
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            SesDegistirici.apk
+            ses_degistirici.py

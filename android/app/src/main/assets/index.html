@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="tr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ses Değiştirici</title>
+<style>
+:root{--zemin:#17211f;--yuzey:#20302c;--cizgi:#38504a;--yazi:#eef3ec;--soluk:#a3b8b0;--vurgu:#ffb84d;--koyu:#241a08;--kayit:#ff8066}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--zemin);color:var(--yazi);font:16px/1.45 system-ui,Roboto,sans-serif;padding-bottom:178px}
+main{padding:20px 16px}
+h1{font-size:26px;margin:0;letter-spacing:-.02em}h2{font-size:16px;margin:28px 0 10px}
+p{margin:4px 0 0;color:var(--soluk)}
+button,input[type=search]{font:inherit;color:inherit;background:var(--yuzey);border:1px solid var(--cizgi);border-radius:10px;padding:11px 12px;min-height:48px}
+button:active{border-color:var(--vurgu)}button:disabled{opacity:.45}
+:focus-visible{outline:2px solid var(--vurgu);outline-offset:2px}
+input[type=search]{width:100%;margin-bottom:10px}input::placeholder{color:var(--soluk)}
+.izgara{display:grid;grid-template-columns:repeat(auto-fill,minmax(145px,1fr));gap:8px}
+#efektler{grid-template-columns:repeat(auto-fill,minmax(100px,1fr))}
+#anime button{text-align:left}small{display:block;color:var(--soluk);font-size:13px}
+[aria-pressed=true]{background:var(--vurgu)!important;border-color:var(--vurgu);color:var(--koyu)}[aria-pressed=true] small{color:inherit}
+[hidden]{display:none!important}
+.ayar{display:grid;grid-template-columns:1fr auto;gap:2px;margin-bottom:12px}
+.ayar input{grid-column:1/-1;width:100%;margin:0;height:34px;accent-color:var(--vurgu)}
+output{color:var(--soluk);font-variant-numeric:tabular-nums}
+#sesim{display:grid;grid-template-columns:1fr auto;gap:12px;align-items:center}#sesim .ayar{margin:0}
+summary{font-weight:700;padding:14px 0;margin-top:14px}
+#alt{position:fixed;inset:auto 0 0;background:var(--yuzey);border-top:1px solid var(--cizgi);padding:12px 16px 16px}
+#durum{color:var(--yazi);margin:0 0 8px;min-height:24px}
+#metre{height:6px;border-radius:3px;background:var(--zemin);overflow:hidden;margin-bottom:12px}
+#metre i{display:block;height:100%;background:var(--vurgu);transform-origin:left;transform:scaleX(0)}
+.dugmeler{display:grid;grid-template-columns:1.2fr 1fr 1fr;gap:8px}.dugmeler button{background:var(--zemin);font-weight:700}
+#kayit{background:var(--vurgu);color:var(--koyu);border-color:var(--vurgu)}#kayit.acik{background:var(--kayit);border-color:var(--kayit)}
+</style></head><body><main>
+<h1>Ses Değiştirici</h1>
+<p>Sesini kaydet, bir ses seç, dinle ve paylaş.</p>
+<h2>Efekt</h2><div id="efektler" class="izgara"></div>
+<h2>Senin sesin</h2><div id="sesim"><button id="olc">Sesimi ölç</button></div>
+<p>Ölçünce karakterler senin perdene göre ayarlanır.</p>
+<h2>Anime karakterleri</h2>
+<input id="ara" type="search" placeholder="Karakter ya da dizi ara" aria-label="Karakter ya da dizi ara">
+<div id="anime" class="izgara"></div><p id="yok" hidden>Eşleşen karakter yok.</p>
+<details><summary>İnce ayar</summary><div id="ayarlar"></div></details>
+<h2>Canlı dinleme</h2><button id="canli">Kulaklıktan canlı dinle</button>
+<p>Kulaklık gerekir. Android, değişmiş sesin başka uygulamalara mikrofon olarak verilmesine izin vermez; aramada kullanılamaz.</p>
+</main>
+<div id="alt"><p id="durum" role="status"></p><div id="metre"><i></i></div>
+<div class="dugmeler"><button id="kayit">Kaydet</button><button id="oynat">Dinle</button><button id="paylas">Paylaş</button></div></div>
+<script src="veri.js"></script>
+<script>
+const $=i=>document.getElementById(i);
+const isaret=v=>v>0?"+":"",yt=v=>isaret(v)+Math.round(v*10)/10+" yarım ton",yz=v=>(v<0?"-":"")+"%"+Math.round(Math.abs(v)*100);
+const AYAR=[["taban","Ses perden",70,300,1,v=>v+" Hz"],["perde","Perde",-24,24,.5,yt],["tini","Tını (ses rengi)",-12,12,.5,yt],["nefes","Nefes",0,1,.05,yz],["parlak","Parlaklık",-1,1,.05,yz],["metal","Metalik",0,1,.05,yz],["bozulma","Bozulma",0,1,.05,yz],["yanki","Yankı",0,1,.05,yz],["mekan","Mekân",0,1,.05,yz],["kazanc","Mikrofon kazancı",-12,18,1,v=>isaret(v)+v+" dB"],["kapi","Gürültü kapısı",0,1,.05,v=>v?yz(v):"Kapalı"]];
+let ayar={...VERI.varsayilan},efekt="normal",is="bos",sonOlcum=0;
+try{const k=JSON.parse(localStorage.getItem("ses")||"{}");for(const a of VERI.kalici)if(Number.isFinite(k[a]))ayar[a]=k[a]}catch{}
+
+// ses_degistirici.py'deki efekt_ayari ile aynı hesap
+function sec(k){
+  const yeni={...VERI.varsayilan};for(const a of VERI.kalici)yeni[a]=ayar[a];
+  const e=VERI.efektler.find(x=>x[0]===k),c=VERI.anime.find(x=>x[0]===k),sinir=(v,a,u)=>Math.min(Math.max(v,a),u);
+  if(e)Object.assign(yeni,e[2]);
+  else if(c){Object.assign(yeni,c[4]);
+    yeni.perde=sinir(12*Math.log2(c[3]/yeni.taban),-24,24);
+    yeni.tini=c[4].tini-3*sinir((yeni.taban-120)/90,0,1)}
+  efekt=k;ayar=yeni;uygula();
+}
+function uygula(){
+  Kopru.ayarla(JSON.stringify(ayar));
+  for(const b of document.querySelectorAll("[data-k]"))b.setAttribute("aria-pressed",b.dataset.k===efekt);
+  for(const [k,,,,,f] of AYAR){const i=$("a_"+k);if(!i.matches(":active"))i.value=ayar[k];i.previousElementSibling.textContent=f(ayar[k])}
+  try{localStorage.setItem("ses",JSON.stringify(Object.fromEntries(VERI.kalici.map(a=>[a,ayar[a]]))))}catch{}
+}
+function dugme(yer,k,ad,alt){
+  const b=document.createElement("button");b.dataset.k=k;b.append(ad);
+  if(alt){const s=document.createElement("small");s.textContent=alt;b.append(s)}
+  b.onclick=()=>sec(k);$(yer).append(b);return b;
+}
+const sade=s=>s.toLocaleLowerCase("tr").replaceAll("ı","i").normalize("NFKD").replace(/[\u0300-\u036f]/g,"");
+for(const [k,ad] of VERI.efektler)dugme("efektler",k,ad);
+for(const [k,ad,dizi] of VERI.anime)dugme("anime",k,ad,dizi).dataset.ara=sade(ad+" "+dizi);
+for(const [k,ad,a,u,s] of AYAR){
+  const l=document.createElement("label");l.className="ayar";
+  l.innerHTML=`<span>${ad}</span><output></output><input id="a_${k}" type="range" min="${a}" max="${u}" step="${s}">`;
+  l.lastChild.oninput=e=>{ayar[k]=+e.target.value;
+    if(!VERI.kalici.includes(k))efekt="";
+    if(k==="taban"&&VERI.anime.some(x=>x[0]===efekt))sec(efekt);else uygula()};
+  k==="taban"?$("sesim").prepend(l):$("ayarlar").append(l);
+}
+$("ara").oninput=()=>{const q=sade($("ara").value).trim().split(/\s+/);let n=0;
+  for(const b of $("anime").children){b.hidden=!q.every(x=>b.dataset.ara.includes(x));n+=!b.hidden}$("yok").hidden=n>0};
+const gecis=k=>()=>{is===k?Kopru.durdur():Kopru.baslat(k);yenile()};
+for(const k of ["kayit","oynat","canli","olc"])$(k).onclick=gecis(k);
+$("paylas").onclick=()=>{Kopru.paylas();yenile()};
+const sn=v=>Math.floor(v/60)+":"+String(Math.floor(v%60)).padStart(2,"0");
+function yenile(){
+  const d=JSON.parse(Kopru.durum());is=d.is;
+  if(d.olculen&&d.olculen!==sonOlcum){sonOlcum=d.olculen;ayar.taban=Math.min(Math.max(Math.round(d.olculen),70),300);
+    VERI.anime.some(x=>x[0]===efekt)?sec(efekt):uygula()}
+  const metin={kayit:"Kaydediliyor "+sn(d.sure),oynat:`Oynatılıyor ${sn(d.konum)} / ${sn(d.sure)}. Sesi değiştirip farkı duyabilirsin.`,canli:"Canlı: kulaklığından kendini duyuyorsun",olc:"Dinliyorum, 5 saniye normal sesinle konuş…",aktar:"Ses dosyası hazırlanıyor…"};
+  $("durum").textContent=metin[is]||d.mesaj||(d.sure?"Kayıt hazır: "+sn(d.sure):"Başlamak için Kaydet'e dokun.");
+  $("metre").firstChild.style.transform=`scaleX(${d.seviye>0?Math.max(0,Math.min(1,1+Math.log10(d.seviye)/3)):0})`;
+  $("kayit").textContent=is==="kayit"?"Bitir":d.sure?"Yeniden kaydet":"Kaydet";$("kayit").className=is==="kayit"?"acik":"";
+  $("oynat").textContent=is==="oynat"?"Durdur":"Dinle";$("canli").textContent=is==="canli"?"Canlı dinlemeyi durdur":"Kulaklıktan canlı dinle";
+  $("olc").textContent=is==="olc"?"Dinliyor…":"Sesimi ölç";
+  $("oynat").disabled=$("paylas").disabled=!d.sure||is==="kayit"||is==="aktar"||is==="olc";
+  $("kayit").disabled=$("canli").disabled=$("olc").disabled=is==="aktar";
+}
+uygula();yenile();setInterval(()=>{if(!document.hidden)yenile()},120);
+</script></body></html>
