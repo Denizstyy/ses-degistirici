@@ -27,17 +27,13 @@ if [ -n "${SES_PAKETSIZ:-}" ]; then echo "atlandı"
 elif command -v apt-get >/dev/null; then
   sudo apt-get update
   sudo apt-get install -y python3 python3-numpy pulseaudio-utils curl python3-gi gir1.2-gtk-3.0
-  sudo apt-get install -y gir1.2-webkit2-4.1 || sudo apt-get install -y gir1.2-webkit2-4.0 || pencere_yok=1
 elif command -v dnf >/dev/null; then
   sudo dnf install -y python3 python3-numpy pulseaudio-utils curl python3-gobject gtk3
-  sudo dnf install -y webkit2gtk4.1 || pencere_yok=1
 elif command -v pacman >/dev/null; then
   sudo pacman -S --needed --noconfirm python python-numpy libpulse curl python-gobject gtk3
-  sudo pacman -S --needed --noconfirm webkit2gtk-4.1 || pencere_yok=1
 else
-  echo "Bu dağıtımı tanımıyorum. Şunları kendin kur: python3, numpy, pactl/parec/pacat, PyGObject, GTK 3, WebKitGTK."
+  echo "Bu dağıtımı tanımıyorum. Şunları kendin kur: python3, numpy, pactl/parec/pacat, PyGObject, GTK 3."
 fi
-[ -z "${pencere_yok:-}" ] || echo "Pencere bileşeni kurulamadı. Uygulama Chrome penceresinde ya da tarayıcıda açılacak."
 
 echo "== 2/2 Uygulama"
 gecici="$(mktemp -d)"

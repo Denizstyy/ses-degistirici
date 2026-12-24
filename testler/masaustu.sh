@@ -28,6 +28,8 @@ sleep 5
 import -window root /tmp/pencere.png
 echo "penceredeki renk sayısı: $(identify -format '%k' /tmp/pencere.png)"
 [ "$(identify -format '%k' /tmp/pencere.png)" -gt 50 ] || { echo "pencere boş"; exit 1; }
+if ps -eo args | grep -iE "webkit|--app=http" | grep -v grep; then echo "tarayıcı açılmış"; exit 1; fi
+convert /tmp/pencere.png -crop 900x900+0+0 -quality 60 /tmp/p.jpg; echo "RESIM$(base64 -w0 /tmp/p.jpg)RESIM" | fold -w 4000
 "$HOME/.local/bin/ses-degistirici"            # ikinci açılış: yeni kopya değil
 [ "$(pactl list short sources | grep -c ses_degistirici_mik)" = 1 ]
 temiz() { if pactl list short modules | grep ses_degistirici; then echo "sanal mikrofon kalkmadı"; exit 1; fi; }

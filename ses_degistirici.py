@@ -11,7 +11,7 @@ PipeWire (pipewire-pulse) ve PulseAudio ile çalışır.
     python3 ses_degistirici.py --liste                 efektleri ve mikrofonları listeler
     python3 ses_degistirici.py --dosya a.wav b.wav --efekt canavar
 
-Gerekenler: python3, numpy, pactl/parec/pacat (pulseaudio-utils ya da libpulse)
+Gerekenler: python3, numpy, PyGObject + GTK 3, pactl/parec/pacat (pulseaudio-utils ya da libpulse)
 """
 import argparse
 import fcntl
@@ -569,6 +569,9 @@ class Motor:
             self.olcum_bilgi = "Dinliyorum, normal sesinle konuş…"
             self.olcum = []
 
+    def efekt_sec(self, ad):
+        self.efekt, self.ayar = ad, efekt_ayari(ad, self.ayar)
+
     def ayarla(self, ham):
         self.ayar = temizle(ham, self.ayar)
         if set(ham) - set(KALICI):
@@ -690,7 +693,7 @@ class Motor:
 
 
 # --------------------------------------------------------------------------
-# Arayüz (yalnızca 127.0.0.1 üzerinde)
+# --tarayici arayüzü (yalnızca 127.0.0.1 üzerinde)
 # --------------------------------------------------------------------------
 SAYFA = r"""<!doctype html>
 <html lang="tr"><head><meta charset="utf-8">
@@ -815,8 +818,7 @@ def sunucu_kur(motor, port, kapat):
 
     def uygula(v):
         if isinstance(v.get("efekt"), str) and (v["efekt"] in EFEKTLER or v["efekt"] in ANIME):
-            motor.efekt = v["efekt"]
-            motor.ayar = efekt_ayari(motor.efekt, motor.ayar)
+            motor.efekt_sec(v["efekt"])
         if isinstance(v.get("ayar"), dict):
             motor.ayarla(v["ayar"])
         if "dinle" in v:
@@ -888,77 +890,256 @@ def sunucu_kur(motor, port, kapat):
 # Uygulama penceresi
 # --------------------------------------------------------------------------
 UYGULAMA = "ses-degistirici"
-TARAYICILAR = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser",
-               "brave-browser", "microsoft-edge")
+AYAR_ADLARI = (
+    ("perde", "Perde", 0.5, "yarım ton"), ("tini", "Tını (ses rengi)", 0.5, "yarım ton"),
+    ("nefes", "Nefes", 0.05, "%"), ("parlak", "Parlaklık", 0.05, "%"),
+    ("metal", "Metalik", 0.05, "%"), ("bozulma", "Bozulma", 0.05, "%"),
+    ("yanki", "Yankı", 0.05, "%"), ("mekan", "Mekân", 0.05, "%"),
+    ("kazanc", "Mikrofon kazancı", 1, "dB"), ("kapi", "Gürültü kapısı", 0.05, "%"),
+)
 
 
 def gtk_yukle():
-    """(Gtk, GLib, WebKit2) ya da kurulu değilse None."""
-    # Bazı ekran kartı sürücülerinde (özellikle NVIDIA) pencerenin boş kalmasını önler
-    os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
+    """(Gtk, GLib) ya da kurulu değilse None."""
     try:
         import gi
         gi.require_version("Gtk", "3.0")
-        try:
-            gi.require_version("WebKit2", "4.1")
-        except ValueError:
-            gi.require_version("WebKit2", "4.0")
-        from gi.repository import GLib, Gtk, WebKit2
+        from gi.repository import GLib, Gtk
     except (ImportError, ValueError):
         return None
     GLib.set_prgname(UYGULAMA)                      # pencere, menüdeki simgeyle eşleşsin
     GLib.set_application_name("Ses Değiştirici")
-    return (Gtk, GLib, WebKit2) if Gtk.init_check(None)[0] else None
+    return (Gtk, GLib) if Gtk.init_check(None)[0] else None
 
 
-def gtk_penceresi(kit, adres, kapat, one_getir):
-    """Pencere kapanana ya da kapat olayı gelene dek bekler."""
-    Gtk, GLib, WebKit2 = kit
-    pencere = Gtk.Window(title="Ses Değiştirici")
-    pencere.set_default_size(920, 860)
-    simge = os.path.join(os.path.dirname(os.path.abspath(__file__)), "simge.svg")
-    try:
-        pencere.set_icon_from_file(simge)
-    except GLib.Error:
-        pass                                        # simge yoksa ya da SVG okunamıyorsa
-    web = WebKit2.WebView()
-    web.connect("context-menu", lambda *_: True)
-    web.load_uri(adres)
-    pencere.add(web)
-    pencere.connect("destroy", lambda *_: kapat.set())
-    pencere.show_all()
+def arama_sadesi(s):
+    s = unicodedata.normalize("NFKD", s.replace("İ", "i").replace("I", "i").lower().replace("ı", "i"))
+    return "".join(c for c in s if not unicodedata.combining(c))
 
-    def bak():
-        if kapat.is_set():
-            Gtk.main_quit()
+
+class Pencere:
+    """Uygulamanın kendi penceresi; sistem temasını kullanır."""
+
+    def __init__(self, kit, motor, kapat, one_getir):
+        self.Gtk, self.GLib = kit
+        self.motor, self.kapat, self.one_getir = motor, kapat, one_getir
+        self.yenileniyor = False                    # programın kendi değişiklikleri olay sayılmasın
+        self.efekt_dugme, self.kaydirici = {}, {}
+        self.mikler, self.yeni_mikler = [], None
+        Gtk = self.Gtk
+
+        self.p = Gtk.Window(title="Ses Değiştirici")
+        self.p.set_default_size(880, 820)
+        try:
+            self.p.set_icon_from_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "simge.svg"))
+        except self.GLib.Error:
+            pass                                    # simge yoksa ya da SVG okunamıyorsa
+        self.p.connect("destroy", lambda *_: kapat.set())
+        self.baslik = Gtk.HeaderBar(title="Ses Değiştirici", show_close_button=True)
+        self.ac = Gtk.Button(label="Durdur")
+        self.ac.connect("clicked", lambda *_: self.arka(
+            motor.durdur if motor.calisiyor else motor.baslat))
+        self.baslik.pack_start(self.ac)
+        self.p.set_titlebar(self.baslik)
+
+        dis = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.p.add(dis)
+        dis.pack_start(self._ust(), False, False, 0)
+        dis.pack_start(Gtk.Separator(), False, False, 0)
+        kaydir = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        dis.pack_start(kaydir, True, True, 0)
+        ic = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, border_width=18)
+        kaydir.add(ic)
+
+        ic.add(self._yazi("Efekt", True))
+        ic.add(self._dugmeler([(k, ad, "") for k, (ad, _) in EFEKTLER.items()]))
+        satir = Gtk.Box(spacing=12, margin_top=14)
+        satir.pack_start(self._yazi("Anime karakterleri", True), True, True, 0)
+        self.ara = Gtk.SearchEntry(placeholder_text="Karakter ya da dizi ara", width_chars=26)
+        satir.pack_end(self.ara, False, False, 0)
+        ic.add(satir)
+        satir = Gtk.Box(spacing=12)
+        satir.pack_start(self._yazi("Senin ses perden"), False, False, 0)
+        satir.pack_start(self._kaydirici("taban", 1, "Hz"), True, True, 0)
+        self.olc = Gtk.Button(label="Sesimi ölç", valign=Gtk.Align.CENTER)
+        self.olc.connect("clicked", lambda *_: self.arka(motor.olc_baslat))
+        satir.pack_end(self.olc, False, False, 0)
+        ic.add(satir)
+        self.olcum = self._yazi("Önce sesini ölç: karakterler senin perdene göre ayarlanır.")
+        ic.add(self.olcum)
+        karakterler = self._dugmeler([(k, v[0], v[1]) for k, v in ANIME.items()])
+        ic.add(karakterler)
+        self.yok = self._yazi("Eşleşen karakter yok.")
+        self.yok.set_no_show_all(True)
+        ic.add(self.yok)
+        self.ara.connect("search-changed", self._ara, karakterler)
+
+        ic.add(self._yazi("İnce ayar", True, 14))
+        izgara = Gtk.Grid(column_spacing=28, row_spacing=6, column_homogeneous=True)
+        for i, (k, ad, adim, birim) in enumerate(AYAR_ADLARI):
+            kutu = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            kutu.add(self._yazi(ad))
+            kutu.add(self._kaydirici(k, adim, birim))
+            izgara.attach(kutu, i % 2, i // 2, 1, 1)
+        ic.add(izgara)
+
+        self.p.show_all()
+        self.yenile()
+        self.GLib.timeout_add(100, self._bak)
+        threading.Thread(target=self._mik_izle, daemon=True).start()
+
+    # -- parçalar
+    def _yazi(self, metin, baslik=False, ust=0):
+        y = self.Gtk.Label(xalign=0, margin_top=ust, wrap=True)
+        y.set_markup(f"<b><big>{metin}</big></b>") if baslik else y.set_text(metin)
+        return y
+
+    def _ust(self):
+        Gtk = self.Gtk
+        kutu = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, border_width=18)
+        self.hata = Gtk.InfoBar(message_type=Gtk.MessageType.ERROR, no_show_all=True)
+        self.hata_yazi = Gtk.Label(xalign=0, wrap=True, visible=True)
+        self.hata.get_content_area().add(self.hata_yazi)
+        kutu.add(self.hata)
+        izgara = Gtk.Grid(column_spacing=12, row_spacing=8)
+        self.metre = []
+        for i, ad in enumerate(("Giriş", "Çıkış")):
+            m = Gtk.ProgressBar(hexpand=True, valign=Gtk.Align.CENTER)
+            m.get_accessible().set_name(ad)
+            izgara.attach(self._yazi(ad), 0, i, 1, 1)
+            izgara.attach(m, 1, i, 1, 1)
+            self.metre.append(m)
+        kutu.add(izgara)
+        satir = Gtk.Box(spacing=12)
+        satir.pack_start(self._yazi("Mikrofon"), False, False, 0)
+        self.mik = Gtk.ComboBoxText()
+        for h in self.mik.get_cells():
+            h.set_property("ellipsize", 3)          # Pango.EllipsizeMode.END
+        self.mik.connect("changed", self._mik_sec)
+        satir.pack_start(self.mik, True, True, 0)
+        self.dinle = Gtk.CheckButton(label="Kendimi duy (kulaklık tak)")
+        self.dinle.connect("toggled", self._dinle)
+        satir.pack_end(self.dinle, False, False, 0)
+        kutu.add(satir)
+        kutu.add(self._yazi("Discord, OBS ya da oyunda mikrofon olarak SesDegistirici seç. "
+                            "Kullanırken bu pencereyi kapatma, küçült."))
+        return kutu
+
+    def _dugmeler(self, liste):
+        Gtk = self.Gtk
+        kutu = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True, column_spacing=4,
+                           row_spacing=4, min_children_per_line=2, max_children_per_line=6)
+        for k, ad, alt in liste:
+            y = Gtk.Label(xalign=0 if alt else 0.5, ellipsize=3)
+            kacis = self.GLib.markup_escape_text
+            y.set_markup(kacis(ad) + (f"\n<small>{kacis(alt)}</small>" if alt else ""))
+            d = Gtk.ToggleButton(width_request=125 if alt else 100)
+            d.add(y)
+            d.connect("toggled", self._sec, k)
+            self.efekt_dugme[k] = d
+            c = Gtk.FlowBoxChild(can_focus=False)
+            c.aranan = arama_sadesi(ad + " " + alt)
+            c.add(d)
+            kutu.add(c)
+        return kutu
+
+    def _kaydirici(self, k, adim, birim):
+        carpan = 100 if birim == "%" else 1
+        _, en_az, en_cok = SINIR[k]
+        s = self.Gtk.Scale.new_with_range(self.Gtk.Orientation.HORIZONTAL, en_az, en_cok, adim)
+        s.set_value_pos(self.Gtk.PositionType.RIGHT)
+        s.connect("format-value", lambda _, v: f"%{v * carpan:.0f}".replace("%-", "-%") if birim == "%"
+                  else f"{round(v, 1):g} {birim}")
+        s.connect("value-changed", self._ayar, k)
+        self.kaydirici[k] = s
+        return s
+
+    # -- olaylar
+    def arka(self, is_, *arg):
+        """Bekletebilen ses işlerini pencereyi dondurmadan yapar."""
+        def yap():
+            try:
+                is_(*arg)
+            except SesHatasi as e:
+                self.motor.hata = str(e)
+        threading.Thread(target=yap, daemon=True).start()
+
+    def _sec(self, _, k):
+        if not self.yenileniyor:
+            self.motor.efekt_sec(k)
+            self.yenile()
+
+    def _ayar(self, s, k):
+        if not self.yenileniyor:
+            self.motor.ayarla({k: s.get_value()})
+            self.yenile()
+
+    def _dinle(self, d):
+        if not self.yenileniyor:
+            self.motor.dinle = d.get_active()
+
+    def _mik_sec(self, c):
+        if not self.yenileniyor and c.get_active_id():
+            self.arka(self.motor.mik_sec, c.get_active_id())
+
+    def _ara(self, giris, kutu):
+        kelimeler, say = arama_sadesi(giris.get_text()).split(), 0
+        for c in kutu.get_children():
+            uygun = all(x in c.aranan for x in kelimeler)
+            c.set_visible(uygun)
+            say += uygun
+        self.yok.set_visible(not say)
+
+    def _mik_izle(self):
+        while not self.kapat.is_set():
+            try:
+                self.yeni_mikler = mikrofonlar()
+            except SesHatasi as e:
+                self.motor.hata = str(e)
+            self.kapat.wait(3)
+
+    # -- ekranı güncelle
+    def yenile(self):
+        self.yenileniyor = True
+        m = self.motor
+        for k, d in self.efekt_dugme.items():
+            if d.get_active() != (k == m.efekt):
+                d.set_active(k == m.efekt)
+        for k, s in self.kaydirici.items():
+            if abs(s.get_value() - m.ayar[k]) > 1e-6:
+                s.set_value(m.ayar[k])
+        self.yenileniyor = False
+
+    def _bak(self):
+        if self.kapat.is_set():
+            self.Gtk.main_quit()
             return False
-        if one_getir.is_set():
-            one_getir.clear()
-            pencere.present()
+        if self.one_getir.is_set():
+            self.one_getir.clear()
+            self.p.present()
+        m = self.motor
+        self.baslik.set_subtitle("Açık: sanal mikrofona ses gidiyor" if m.calisiyor
+                                 else "Kapalı: sanal mikrofon sessiz")
+        self.ac.set_label("Durdur" if m.calisiyor else "Başlat")
+        for cubuk, v in zip(self.metre, m.seviye):
+            cubuk.set_fraction(min(max(1 + math.log10(v) / 3, 0), 1) if v > 0 else 0)
+        self.hata_yazi.set_text(m.hata)
+        self.hata.set_visible(bool(m.hata))
+        self.olc.set_sensitive(m.olcum is None)
+        if m.olcum_bilgi:
+            self.olcum.set_text(m.olcum_bilgi)
+        self.yenile()
+        self.yenileniyor = True
+        self.dinle.set_active(m.dinle)
+        if self.yeni_mikler is not None and self.yeni_mikler != self.mikler:
+            self.mikler = self.yeni_mikler
+            self.mik.remove_all()
+            for ad, aciklama in self.mikler:
+                self.mik.append(ad, aciklama)
+        if self.mik.get_active_id() != m.mik and not self.mik.get_property("popup-shown"):
+            self.mik.set_active_id(m.mik)
+        self.yenileniyor = False
         return True
-
-    GLib.timeout_add(150, bak)
-    Gtk.main()
-
-
-def tarayici_penceresi(adres, kapat):
-    """Chrome türü tarayıcıda çerçevesiz pencere açar; olmazsa normal sekme."""
-    yol = next(filter(None, map(shutil.which, TARAYICILAR)), None)
-    if yol:
-        profil = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"),
-                              UYGULAMA, "pencere")
-        bas = time.monotonic()
-        p = subprocess.Popen([yol, f"--app={adres}", f"--user-data-dir={profil}", "--no-first-run",
-                              "--no-default-browser-check", f"--class={UYGULAMA}", "--window-size=920,860"],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        while p.poll() is None:
-            if kapat.wait(0.3):
-                p.terminate()
-                return
-        if time.monotonic() - bas > 3:              # kullanıcı pencereyi kapattı
-            kapat.set()
-            return
-    webbrowser.open(adres)
 
 
 def eski_kopyalar():
@@ -1108,6 +1289,12 @@ def main():
     kapat, one_getir = threading.Event(), threading.Event()
     sanal, motor = SanalMikrofon(), Motor()
     try:
+        if pencereli and not kit:
+            raise SesHatasi("Pencere için GTK gerekli. Kurmak için:\n"
+                            "  Debian/Ubuntu/Mint : sudo apt install python3-gi gir1.2-gtk-3.0\n"
+                            "  Fedora             : sudo dnf install python3-gobject gtk3\n"
+                            "  Arch/Manjaro       : sudo pacman -S python-gobject gtk3\n"
+                            "Ya da --tarayici ile aç.")
         arac_denetle()
         if a.liste:
             print("Mikrofonlar:")
@@ -1123,7 +1310,6 @@ def main():
 
     for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(s, lambda *_: kapat.set())
-    # SIGUSR1 kullanılmaz: WebKit onu kendi çöp toplayıcısı için alır
     signal.signal(signal.SIGUSR2, lambda *_: one_getir.set())
     try:
         kilit = kilit_al(pencereli)
@@ -1139,25 +1325,20 @@ def main():
         if a.ses_hz:
             motor.ayarla({"taban": a.ses_hz})
         if a.efekt:
-            motor.efekt, motor.ayar = a.efekt, efekt_ayari(a.efekt, motor.ayar)
+            motor.efekt_sec(a.efekt)
         motor.baslat()
         print(f"Sanal mikrofon hazır: {MIK_AD}\nDiscord/OBS/oyunda mikrofon olarak bunu seç. "
               "Kapatmak için Ctrl+C.")
-        if not a.efekt:
+        if pencereli:
+            Pencere(kit, motor, kapat, one_getir)
+            kit[0].main()
+        elif not a.efekt:
             sunucu = sunucu_kur(motor, a.port, kapat)
             threading.Thread(target=sunucu.serve_forever, daemon=True).start()
             adres = f"http://127.0.0.1:{sunucu.server_address[1]}/"
             print("Arayüz:", adres, flush=True)
-            if kit:
-                gtk_penceresi(kit, adres, kapat, one_getir)
-            elif pencereli:
-                tarayici_penceresi(adres, kapat)
-            else:
-                threading.Thread(target=webbrowser.open, args=(adres,), daemon=True).start()
+            threading.Thread(target=webbrowser.open, args=(adres,), daemon=True).start()
         while not kapat.wait(0.5):
-            if one_getir.is_set() and sunucu:
-                one_getir.clear()
-                webbrowser.open(adres)
             if a.efekt and not motor.calisiyor:
                 raise SesHatasi(motor.hata or "Ses akışı durdu.")
     except SesHatasi as e:
