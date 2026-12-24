@@ -32,10 +32,20 @@ olc() { timeout 4 parec -d ses_degistirici_mik --format=float32le --rate=48000 -
   $python -c "
 import sys; sys.path.insert(0, '.')
 import numpy as np, ses_degistirici as s
-hz = s.perde_olc(np.fromfile('/tmp/c.raw', '<f4')[24000:], 48000)
+x = np.fromfile('/tmp/c.raw', '<f4')
+print('kayıt:', len(x) / 48000, 'sn, tepe', np.abs(x).max(initial=0))
+hz = s.perde_olc(x[24000:], 48000)
 print('sanal mikrofonda perde:', hz, 'beklenen', $1)
 sys.exit(hz is None or abs(hz / $1 - 1) > 0.04)"; }
-olc 130
+olc 130 || {
+  cat /tmp/uygulama.log; pactl info | grep Default; pactl list short sources; pactl list short sink-inputs; pactl list short source-outputs
+  pactl list sinks | grep -E "Name|Mute|Volume"; pactl list sources | grep -E "Name|Mute|Volume"
+  for k in kaynak.monitor test_mik ses_degistirici_cikis.monitor; do
+    timeout 2 parec -d $k --format=float32le --rate=48000 --channels=1 >/tmp/d.raw || true
+    $python -c "import numpy as np; x = np.fromfile('/tmp/d.raw', '<f4'); print('$k', len(x), np.abs(x).max(initial=0))"
+  done
+  exit 1
+}
 # Pencereyi kapatınca program ve sanal mikrofon da gitmeli
 xdotool search --name "^Ses Değiştirici$" windowclose 2>/dev/null || true
 for _ in $(seq 20); do pactl list short modules | grep -q ses_degistirici || break; sleep 0.5; done
