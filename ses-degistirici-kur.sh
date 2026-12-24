@@ -67,4 +67,6 @@ Keywords=ses;mikrofon;voice;changer;anime;discord;
 StartupWMClass=ses-degistirici
 MENU
 tazele
+# Eski sürüm açık kaldıysa kapat, yenisi açılabilsin
+pkill -u "$(id -u)" -f '^[^ ]*python[^ ]* [^ ]*ses_degistirici\.py' 2>/dev/null || true
 printf '\nHazır! Uygulama menüsünden "Ses Değiştirici" yazıp açabilirsin.\n'

@@ -26,6 +26,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import unicodedata
 import wave
 import webbrowser
@@ -960,10 +961,84 @@ def tarayici_penceresi(adres, kapat):
     webbrowser.open(adres)
 
 
+def eski_kopyalar():
+    """Bu kullanıcının çalışan diğer Ses Değiştirici süreçleri."""
+    bulunan = []
+    for no in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            if int(no) == os.getpid() or os.stat(f"/proc/{no}").st_uid != os.getuid():
+                continue
+            with open(f"/proc/{no}/cmdline", "rb") as f:
+                arg = f.read().split(b"\0")
+        except OSError:
+            continue
+        if b"python" in os.path.basename(arg[0]) and \
+                any(os.path.basename(x) == b"ses_degistirici.py" for x in arg[1:3]):
+            bulunan.append(int(no))
+    return bulunan
+
+
+def kilit_al(pencereli):
+    """Aynı anda tek kopya çalışır.
+
+    Pencere zaten açıksa onu öne getirip None döner. Penceresiz ya da eski
+    sürümden kalan bir kopya varsa onu kapatıp yerine geçer.
+    """
+    yol = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or os.path.expanduser("~"),
+                       ".ses_degistirici.lock")
+    kilit = open(yol, "a+")
+    for deneme in range(60):
+        try:
+            fcntl.flock(kilit, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError:
+            pass
+        if not pencereli:
+            raise SesHatasi("Ses Değiştirici zaten çalışıyor.")
+        if deneme == 0:
+            kilit.seek(0)
+            no, _, tur = kilit.read().strip().partition(" ")
+            if tur == "pencere" and no.isdigit():
+                print("Zaten açık, pencere öne getiriliyor.", file=sys.stderr)
+                os.kill(int(no), signal.SIGUSR2)
+                return None
+        if deneme in (0, 40):
+            for no in eski_kopyalar():
+                print("Eski kopya kapatılıyor:", no, file=sys.stderr)
+                try:
+                    os.kill(no, signal.SIGTERM if deneme == 0 else signal.SIGKILL)
+                except OSError:
+                    pass
+        time.sleep(0.15)
+    else:
+        raise SesHatasi("Başka bir Ses Değiştirici açık ve kapanmıyor. Bilgisayarı yeniden başlatmayı dene.")
+    kilit.truncate(0)
+    kilit.write(f"{os.getpid()} {'pencere' if pencereli else 'diger'}")
+    kilit.flush()
+    return kilit
+
+
+def gunluk_ac():
+    """Menüden açılınca çıktı kaybolmasın: gunluk.txt'ye yazılır."""
+    if sys.stderr is not None and sys.stderr.isatty():
+        return
+    try:
+        yer = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), UYGULAMA)
+        os.makedirs(yer, exist_ok=True)
+        yol = os.path.join(yer, "gunluk.txt")
+        eski = os.path.exists(yol) and os.path.getsize(yol) > 200_000
+        f = open(yol, "w" if eski else "a", buffering=1, encoding="utf-8")
+        os.dup2(f.fileno(), 1)
+        os.dup2(f.fileno(), 2)
+        print(time.strftime("\n== %Y-%m-%d %H:%M:%S"), sys.version.split()[0], flush=True)
+    except OSError:
+        pass
+
+
 def hata_goster(mesaj, kit=None):
     """Menüden açılınca terminal olmadığından hatayı ekranda da gösterir."""
     print("Hata:", mesaj, file=sys.stderr)
-    if sys.stderr.isatty():
+    if os.isatty(2):
         return
     if kit:
         d = kit[0].MessageDialog(text="Ses Değiştirici açılamadı", secondary_text=mesaj,
@@ -1027,6 +1102,8 @@ def main():
             print(f"  {k:22} {v[0]} ({v[1]})")
 
     pencereli = not (a.efekt or a.liste or a.tarayici)
+    if pencereli:
+        gunluk_ac()
     kit = gtk_yukle() if pencereli else None
     kapat, one_getir = threading.Event(), threading.Event()
     sanal, motor = SanalMikrofon(), Motor()
@@ -1048,21 +1125,13 @@ def main():
         signal.signal(s, lambda *_: kapat.set())
     # SIGUSR1 kullanılmaz: WebKit onu kendi çöp toplayıcısı için alır
     signal.signal(signal.SIGUSR2, lambda *_: one_getir.set())
-    # Aynı anda tek kopya: ikincisi, çalışanın penceresini öne getirir
-    kilit = open(os.path.join(os.environ.get("XDG_RUNTIME_DIR") or os.path.expanduser("~"),
-                              ".ses_degistirici.lock"), "a+")
     try:
-        fcntl.flock(kilit, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        kilit.seek(0)
-        no = kilit.read().strip()
-        if no.isdigit():
-            os.kill(int(no), signal.SIGUSR2)
-        print("Ses Değiştirici zaten çalışıyor.", file=sys.stderr)
-        return 0 if pencereli else 1
-    kilit.truncate(0)
-    kilit.write(str(os.getpid()))
-    kilit.flush()
+        kilit = kilit_al(pencereli)
+    except SesHatasi as e:
+        hata_goster(str(e), kit)
+        return 1
+    if kilit is None:                               # açık pencere öne getirildi
+        return 0
 
     sunucu = None
     try:
@@ -1091,8 +1160,12 @@ def main():
                 webbrowser.open(adres)
             if a.efekt and not motor.calisiyor:
                 raise SesHatasi(motor.hata or "Ses akışı durdu.")
-    except (SesHatasi, OSError) as e:
+    except SesHatasi as e:
         hata_goster(str(e), kit)
+        return 1
+    except Exception as e:                          # menüden açılınca sessizce kaybolmasın
+        traceback.print_exc()
+        hata_goster(f"Beklenmeyen hata: {e!r}", kit)
         return 1
     finally:
         if sunucu:
