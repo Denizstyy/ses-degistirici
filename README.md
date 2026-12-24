@@ -10,25 +10,23 @@ Linux ve Android için Türkçe ses değiştirici. 11 efekt (Robot, Canavar, Fı
 
 ## Linux
 
-PipeWire (pipewire-pulse) ya da PulseAudio gerekir.
+Fedora, Ubuntu, Debian ya da Arch. Terminale şunu yaz:
 
 ```bash
-# Debian/Ubuntu/Mint
-sudo apt install python3-numpy pulseaudio-utils
-# Fedora
-sudo dnf install python3-numpy pulseaudio-utils
-# Arch/Manjaro
-sudo pacman -S python-numpy libpulse
-
-python3 ses_degistirici.py
+curl -fLO https://raw.githubusercontent.com/Denizstyy/ses-degistirici/main/ses-degistirici-kur.sh && bash ses-degistirici-kur.sh
 ```
 
-Arayüz tarayıcıda açılır. Discord, OBS ya da oyunda mikrofon olarak **SesDegistirici** seç. Önce **Sesimi ölç**'e basarsan karakterler senin perdene göre ayarlanır.
+Başına `sudo` yazma, gerekince şifreni kendisi sorar. Sonra uygulama menüsünden **Ses Değiştirici**'yi aç. Güncellemek için aynı komutu tekrar çalıştır. Kaldırmak için: `bash ses-degistirici-kur.sh kaldir`
+
+Discord, OBS ya da oyunda mikrofon olarak **SesDegistirici** seç. Önce **Sesimi ölç**'e basarsan karakterler senin perdene göre ayarlanır. Kullanırken pencereyi simge durumuna küçült; kapatırsan sanal mikrofon da kalkar.
+
+Terminalden de kullanılabilir:
 
 ```bash
-python3 ses_degistirici.py --liste                                      # efektler, karakterler, mikrofonlar
-python3 ses_degistirici.py --efekt nazuna-nanakusa --ses-hz 120         # arayüzsüz
-python3 ses_degistirici.py --dosya girdi.wav cikti.wav --efekt canavar  # dosya işleme (16 bit WAV)
+ses-degistirici --liste                                      # efektler, karakterler, mikrofonlar
+ses-degistirici --efekt nazuna-nanakusa --ses-hz 120         # penceresiz
+ses-degistirici --dosya girdi.wav cikti.wav --efekt canavar  # dosya işleme (16 bit WAV)
+ses-degistirici --tarayici                                   # arayüzü tarayıcıda aç
 ```
 
 Robot ya da Fısıltı Discord'da kesik geliyorsa Discord'un gürültü engellemesini kapat.

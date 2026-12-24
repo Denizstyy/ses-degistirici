@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Kurulu uygulamayı gerçek PulseAudio ve GTK penceresiyle uçtan uca sınar (CI'da çalışır).
+set -euo pipefail
+export DISPLAY=:77 XDG_RUNTIME_DIR="$(mktemp -d)"
+Xvfb :77 -screen 0 1280x1000x24 >/dev/null 2>&1 &
+pulseaudio --daemonize=yes --exit-idle-time=-1
+sleep 2
+# Sahte mikrofon: 130 Hz'lik ünlü çalan bir aygıt
+pactl load-module module-null-sink sink_name=kaynak rate=48000 >/dev/null
+pactl load-module module-remap-source source_name=test_mik master=kaynak.monitor >/dev/null
+pactl set-default-source test_mik
+python=/usr/bin/python3
+$python - <<'P' >/tmp/ton.raw
+import sys; sys.path[:0] = ["testler", "."]
+from test import unlu
+sys.stdout.buffer.write(unlu(130, 60).astype("<f4").tobytes())
+P
+pacat -d kaynak --format=float32le --rate=48000 --channels=1 /tmp/ton.raw &
+menu="$HOME/.local/share/applications/ses-degistirici.desktop"
+desktop-file-validate "$menu"
+gio launch "$menu" >/tmp/uygulama.log 2>&1 &
+for _ in $(seq 60); do xdotool search --name "^Ses Değiştirici$" >/dev/null 2>&1 && break; sleep 0.5; done
+xdotool search --name "^Ses Değiştirici$" >/dev/null || { cat /tmp/uygulama.log; echo "pencere açılmadı"; exit 1; }
+echo "pencere açıldı, sınıfı: $(xprop -id "$(xdotool search --name '^Ses Değiştirici$' | tail -1)" WM_CLASS)"
+sleep 5
+import -window root /tmp/pencere.png
+echo "penceredeki renk sayısı: $(identify -format '%k' /tmp/pencere.png)"
+[ "$(identify -format '%k' /tmp/pencere.png)" -gt 50 ] || { echo "pencere boş"; exit 1; }
+"$HOME/.local/bin/ses-degistirici"            # ikinci açılış: yeni kopya değil
+[ "$(pactl list short sources | grep -c ses_degistirici_mik)" = 1 ]
+olc() { timeout 4 parec -d ses_degistirici_mik --format=float32le --rate=48000 --channels=1 >/tmp/c.raw || true
+  $python -c "
+import sys; sys.path.insert(0, '.')
+import numpy as np, ses_degistirici as s
+hz = s.perde_olc(np.fromfile('/tmp/c.raw', '<f4')[24000:], 48000)
+print('sanal mikrofonda perde:', hz, 'beklenen', $1)
+sys.exit(hz is None or abs(hz / $1 - 1) > 0.04)"; }
+olc 130
+# Pencereyi kapatınca program ve sanal mikrofon da gitmeli
+xdotool search --name "^Ses Değiştirici$" windowclose 2>/dev/null || true
+for _ in $(seq 20); do pactl list short modules | grep -q ses_degistirici || break; sleep 0.5; done
+! pactl list short modules | grep ses_degistirici
+"$HOME/.local/bin/ses-degistirici" --efekt nazuna-nanakusa --ses-hz 130 & uyg=$!
+sleep 4; olc 215
+kill $uyg; wait $uyg || true
+! pactl list short modules | grep ses_degistirici
+echo "Masaüstü testi geçti."

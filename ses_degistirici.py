@@ -4,7 +4,8 @@
 Mikrofonu işler ve sonucu "SesDegistirici" adlı sanal bir mikrofona verir.
 PipeWire (pipewire-pulse) ve PulseAudio ile çalışır.
 
-    python3 ses_degistirici.py                         arayüzü açar
+    python3 ses_degistirici.py                         uygulama penceresini açar
+    python3 ses_degistirici.py --tarayici              arayüzü tarayıcıda açar
     python3 ses_degistirici.py --efekt robot           arayüzsüz, terminalden
     python3 ses_degistirici.py --efekt nazuna-nanakusa --ses-hz 120
     python3 ses_degistirici.py --liste                 efektleri ve mikrofonları listeler
@@ -445,7 +446,8 @@ def pactl(*arg):
 def arac_denetle():
     eksik = [a for a in ("pactl", "parec", "pacat") if not shutil.which(a)]
     if eksik:
-        sys.exit(f"Eksik araç: {', '.join(eksik)}. Kurmak için:\n"
+        raise SesHatasi(
+                 f"Eksik araç: {', '.join(eksik)}. Kurmak için:\n"
                  "  Debian/Ubuntu/Mint : sudo apt install pulseaudio-utils\n"
                  "  Fedora             : sudo dnf install pulseaudio-utils\n"
                  "  Arch/Manjaro       : sudo pacman -S libpulse")
@@ -880,6 +882,97 @@ def sunucu_kur(motor, port, kapat):
 
 
 # --------------------------------------------------------------------------
+# Uygulama penceresi
+# --------------------------------------------------------------------------
+UYGULAMA = "ses-degistirici"
+TARAYICILAR = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser",
+               "brave-browser", "microsoft-edge")
+
+
+def gtk_yukle():
+    """(Gtk, GLib, WebKit2) ya da kurulu değilse None."""
+    # Bazı ekran kartı sürücülerinde (özellikle NVIDIA) pencerenin boş kalmasını önler
+    os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
+    try:
+        import gi
+        gi.require_version("Gtk", "3.0")
+        try:
+            gi.require_version("WebKit2", "4.1")
+        except ValueError:
+            gi.require_version("WebKit2", "4.0")
+        from gi.repository import GLib, Gtk, WebKit2
+    except (ImportError, ValueError):
+        return None
+    GLib.set_prgname(UYGULAMA)                      # pencere, menüdeki simgeyle eşleşsin
+    GLib.set_application_name("Ses Değiştirici")
+    return (Gtk, GLib, WebKit2) if Gtk.init_check(None)[0] else None
+
+
+def gtk_penceresi(kit, adres, kapat, one_getir):
+    """Pencere kapanana ya da kapat olayı gelene dek bekler."""
+    Gtk, GLib, WebKit2 = kit
+    pencere = Gtk.Window(title="Ses Değiştirici")
+    pencere.set_default_size(920, 860)
+    simge = os.path.join(os.path.dirname(os.path.abspath(__file__)), "simge.svg")
+    try:
+        pencere.set_icon_from_file(simge)
+    except GLib.Error:
+        pass                                        # simge yoksa ya da SVG okunamıyorsa
+    web = WebKit2.WebView()
+    web.connect("context-menu", lambda *_: True)
+    web.load_uri(adres)
+    pencere.add(web)
+    pencere.connect("destroy", lambda *_: kapat.set())
+    pencere.show_all()
+
+    def bak():
+        if kapat.is_set():
+            Gtk.main_quit()
+            return False
+        if one_getir.is_set():
+            one_getir.clear()
+            pencere.present()
+        return True
+
+    GLib.timeout_add(150, bak)
+    Gtk.main()
+
+
+def tarayici_penceresi(adres, kapat):
+    """Chrome türü tarayıcıda çerçevesiz pencere açar; olmazsa normal sekme."""
+    yol = next(filter(None, map(shutil.which, TARAYICILAR)), None)
+    if yol:
+        profil = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"),
+                              UYGULAMA, "pencere")
+        bas = time.monotonic()
+        p = subprocess.Popen([yol, f"--app={adres}", f"--user-data-dir={profil}", "--no-first-run",
+                              "--no-default-browser-check", f"--class={UYGULAMA}", "--window-size=920,860"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        while p.poll() is None:
+            if kapat.wait(0.3):
+                p.terminate()
+                return
+        if time.monotonic() - bas > 3:              # kullanıcı pencereyi kapattı
+            kapat.set()
+            return
+    webbrowser.open(adres)
+
+
+def hata_goster(mesaj, kit=None):
+    """Menüden açılınca terminal olmadığından hatayı ekranda da gösterir."""
+    print("Hata:", mesaj, file=sys.stderr)
+    if sys.stderr.isatty():
+        return
+    if kit:
+        d = kit[0].MessageDialog(text="Ses Değiştirici açılamadı", secondary_text=mesaj,
+                                 message_type=kit[0].MessageType.ERROR, buttons=kit[0].ButtonsType.CLOSE)
+        d.run()
+        d.destroy()
+    elif shutil.which("notify-send"):
+        subprocess.run(["notify-send", "-i", UYGULAMA, "Ses Değiştirici açılamadı", mesaj], check=False)
+
+
+# --------------------------------------------------------------------------
 def dosya_isle(giris, cikis, efekt, taban):
     try:
         with wave.open(giris, "rb") as w:
@@ -916,6 +1009,7 @@ def main():
     ap.add_argument("--dosya", nargs=2, metavar=("GİRDİ", "ÇIKTI"), help="16 bit WAV dosyası işle")
     ap.add_argument("--liste", action="store_true", help="efektleri ve mikrofonları göster")
     ap.add_argument("--port", type=int, default=0, help="arayüz portu (varsayılan: boş bir port)")
+    ap.add_argument("--tarayici", action="store_true", help="pencere yerine tarayıcı sekmesi aç")
     a = ap.parse_args()
     if a.efekt and a.efekt not in EFEKTLER and a.efekt not in ANIME:
         ap.error(f"efekt yok: {a.efekt} (--liste ile bak)")
@@ -929,31 +1023,44 @@ def main():
         print("Anime karakterleri:")
         for k, v in ANIME.items():
             print(f"  {k:22} {v[0]} ({v[1]})")
-    arac_denetle()
 
-    kapat, sanal, motor = threading.Event(), SanalMikrofon(), Motor()
+    pencereli = not (a.efekt or a.liste or a.tarayici)
+    kit = gtk_yukle() if pencereli else None
+    kapat, one_getir = threading.Event(), threading.Event()
+    sanal, motor = SanalMikrofon(), Motor()
     try:
+        arac_denetle()
         if a.liste:
             print("Mikrofonlar:")
             for ad, aciklama in mikrofonlar():
                 print(f"  {ad}\n      {aciklama}")
-            return
+            return 0
         if a.mikrofon and a.mikrofon not in [m for m, _ in mikrofonlar()]:
-            sys.exit(f"Mikrofon yok: {a.mikrofon} (--liste ile bak)")
+            raise SesHatasi(f"Mikrofon yok: {a.mikrofon} (--liste ile bak)")
         motor.mik, motor.dinle = a.mikrofon or varsayilan_mik(), a.dinle
     except SesHatasi as e:
-        sys.exit(str(e))
-
-    # Aynı anda tek kopya: ikincisi birincinin sanal mikrofonunu silmesin
-    kilit = open(os.path.join(os.environ.get("XDG_RUNTIME_DIR") or os.path.expanduser("~"),
-                              ".ses_degistirici.lock"), "w")
-    try:
-        fcntl.flock(kilit, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        sys.exit("Ses Değiştirici zaten çalışıyor.")
+        hata_goster(str(e), kit)
+        return 1
 
     for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(s, lambda *_: kapat.set())
+    signal.signal(signal.SIGUSR1, lambda *_: one_getir.set())
+    # Aynı anda tek kopya: ikincisi, çalışanın penceresini öne getirir
+    kilit = open(os.path.join(os.environ.get("XDG_RUNTIME_DIR") or os.path.expanduser("~"),
+                              ".ses_degistirici.lock"), "a+")
+    try:
+        fcntl.flock(kilit, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        kilit.seek(0)
+        no = kilit.read().strip()
+        if no.isdigit():
+            os.kill(int(no), signal.SIGUSR1)
+        print("Ses Değiştirici zaten çalışıyor.", file=sys.stderr)
+        return 0 if pencereli else 1
+    kilit.truncate(0)
+    kilit.write(str(os.getpid()))
+    kilit.flush()
+
     sunucu = None
     try:
         sanal.ac()
@@ -969,12 +1076,20 @@ def main():
             threading.Thread(target=sunucu.serve_forever, daemon=True).start()
             adres = f"http://127.0.0.1:{sunucu.server_address[1]}/"
             print("Arayüz:", adres, flush=True)
-            threading.Thread(target=webbrowser.open, args=(adres,), daemon=True).start()
+            if kit:
+                gtk_penceresi(kit, adres, kapat, one_getir)
+            elif pencereli:
+                tarayici_penceresi(adres, kapat)
+            else:
+                threading.Thread(target=webbrowser.open, args=(adres,), daemon=True).start()
         while not kapat.wait(0.5):
+            if one_getir.is_set() and sunucu:
+                one_getir.clear()
+                webbrowser.open(adres)
             if a.efekt and not motor.calisiyor:
                 raise SesHatasi(motor.hata or "Ses akışı durdu.")
     except (SesHatasi, OSError) as e:
-        print("Hata:", e, file=sys.stderr)
+        hata_goster(str(e), kit)
         return 1
     finally:
         if sunucu:

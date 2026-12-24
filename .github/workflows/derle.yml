@@ -23,6 +23,12 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -yq python3-numpy
           /usr/bin/python3 testler/test.py
+      - name: Masaüstü uygulaması (kurulum, pencere, sanal mikrofon)
+        run: |
+          SES_KAYNAK="file://$PWD" bash ses-degistirici-kur.sh
+          sudo apt-get install -yq pulseaudio xvfb xdotool x11-utils imagemagick desktop-file-utils libglib2.0-bin
+          bash testler/masaustu.sh
+          bash ses-degistirici-kur.sh kaldir
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
