@@ -4,6 +4,7 @@ set -euo pipefail
 export DISPLAY=:77 XDG_RUNTIME_DIR="$(mktemp -d)"
 Xvfb :77 -screen 0 1280x1000x24 >/dev/null 2>&1 &
 pulseaudio --daemonize=yes --exit-idle-time=-1
+openbox >/dev/null 2>&1 &
 sleep 2
 # Sahte mikrofon: 130 Hz'lik ünlü çalan bir aygıt
 pactl load-module module-null-sink sink_name=kaynak rate=48000 >/dev/null
@@ -52,7 +53,7 @@ olc 130 || {
   exit 1
 }
 # Pencereyi kapatınca program ve sanal mikrofon da gitmeli
-xdotool search --name "^Ses Değiştirici$" windowquit %@
+wmctrl -c "Ses Değiştirici"
 for _ in $(seq 20); do pactl list short modules | grep -q ses_degistirici || break; sleep 0.5; done
 temiz
 "$HOME/.local/bin/ses-degistirici" --efekt nazuna-nanakusa --ses-hz 130 & uyg=$!
