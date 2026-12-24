@@ -23,11 +23,13 @@ for _ in $(seq 60); do xdotool search --name "^Ses Değiştirici$" >/dev/null 2>
 xdotool search --name "^Ses Değiştirici$" >/dev/null || { cat /tmp/uygulama.log; echo "pencere açılmadı"; exit 1; }
 echo "pencere açıldı, sınıfı: $(xprop -id "$(xdotool search --name '^Ses Değiştirici$' | tail -1)" WM_CLASS)"
 sleep 5
+"$HOME/.local/bin/ses-degistirici" --liste >/dev/null
 import -window root /tmp/pencere.png
 echo "penceredeki renk sayısı: $(identify -format '%k' /tmp/pencere.png)"
 [ "$(identify -format '%k' /tmp/pencere.png)" -gt 50 ] || { echo "pencere boş"; exit 1; }
 "$HOME/.local/bin/ses-degistirici"            # ikinci açılış: yeni kopya değil
 [ "$(pactl list short sources | grep -c ses_degistirici_mik)" = 1 ]
+temiz() { if pactl list short modules | grep ses_degistirici; then echo "sanal mikrofon kalkmadı"; exit 1; fi; }
 olc() { timeout 4 parec -d ses_degistirici_mik --format=float32le --rate=48000 --channels=1 >/tmp/c.raw || true
   $python -c "
 import sys; sys.path.insert(0, '.')
@@ -50,11 +52,11 @@ olc 130 || {
   exit 1
 }
 # Pencereyi kapatınca program ve sanal mikrofon da gitmeli
-xdotool search --name "^Ses Değiştirici$" windowclose 2>/dev/null || true
+xdotool search --name "^Ses Değiştirici$" windowquit %@
 for _ in $(seq 20); do pactl list short modules | grep -q ses_degistirici || break; sleep 0.5; done
-! pactl list short modules | grep ses_degistirici
+temiz
 "$HOME/.local/bin/ses-degistirici" --efekt nazuna-nanakusa --ses-hz 130 & uyg=$!
 sleep 4; olc 215
 kill $uyg; wait $uyg || true
-! pactl list short modules | grep ses_degistirici
+temiz
 echo "Masaüstü testi geçti."
